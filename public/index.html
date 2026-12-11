@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mail Blaster</title>
+<style>
+  :root{
+    --bg:#0b0c10; --panel:#14161d; --line:#232733;
+    --txt:#e6e8ee; --dim:#8b93a7; --acc:#5b8cff; --good:#37c88a; --bad:#ff5d6c;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0;background:var(--bg);color:var(--txt);
+    font:14px/1.55 ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif;
+    display:flex;justify-content:center;padding:32px 16px 80px;
+  }
+  .wrap{width:100%;max-width:680px}
+  h1{font-size:20px;margin:0 0 4px;letter-spacing:-.02em}
+  .sub{color:var(--dim);margin:0 0 24px;font-size:13px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:14px}
+  label{display:block;font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:var(--dim);margin:0 0 6px}
+  input,textarea{
+    width:100%;background:#0d0f14;border:1px solid var(--line);border-radius:8px;
+    color:var(--txt);padding:10px 12px;font:inherit;outline:none;
+  }
+  input:focus,textarea:focus{border-color:var(--acc)}
+  textarea{resize:vertical;min-height:96px;font-family:ui-monospace,monospace;font-size:13px}
+  .row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .row-3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px}
+  .field{margin-bottom:14px}
+  .hint{font-size:11.5px;color:var(--dim);margin-top:5px}
+  .check{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--dim);margin-bottom:14px}
+  .check input{width:auto}
+  button{
+    border:0;border-radius:8px;padding:11px 18px;font:inherit;font-weight:600;
+    cursor:pointer;background:var(--acc);color:#fff;
+  }
+  button:disabled{opacity:.45;cursor:not-allowed}
+  button.ghost{background:transparent;border:1px solid var(--line);color:var(--txt)}
+  .bar{height:8px;background:#0d0f14;border-radius:99px;overflow:hidden;margin:14px 0 8px}
+  .bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--acc),var(--good));transition:width .2s}
+  .stats{display:flex;gap:18px;font-size:12.5px;color:var(--dim)}
+  .stats b{color:var(--txt)}
+  .stats .bad{color:var(--bad)}
+  #log{
+    height:190px;overflow:auto;background:#0a0b0f;border:1px solid var(--line);
+    border-radius:8px;padding:10px;font:12px/1.6 ui-monospace,monospace;
+    white-space:pre-wrap;word-break:break-word;
+  }
+  .l-good{color:var(--good)} .l-bad{color:var(--bad)} .l-dim{color:var(--dim)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Mail Blaster</h1>
+  <p class="sub">Rotates across free providers. Subject and body accept <code>{{i}}</code>, <code>{{time}}</code>, <code>{{rand}}</code>.</p>
+
+  <div class="card">
+    <div class="field">
+      <label for="to">Recipient</label>
+      <input id="to" type="email" placeholder="victim@gmail.com" autocomplete="off">
+    </div>
+    <div class="field">
+      <label for="subject">Subject</label>
+      <input id="subject" value="Ping {{i}}">
+    </div>
+    <div class="field">
+      <label for="body">Body</label>
+      <textarea id="body">Message {{i}} — {{time}}
+ref {{rand}}</textarea>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label for="count">Count</label>
+        <input id="count" type="number" value="25" min="1" max="1000">
+      </div>
+      <div class="field">
+        <label for="delay">Delay (ms)</label>
+        <input id="delay" type="number" value="1200" min="0" max="20000">
+        <div class="hint">Lower = faster, more 429s</div>
+      </div>
+    </div>
+    <div class="row-3">
+      <div class="field">
+        <label for="conc">Concurrency</label>
+        <input id="conc" type="number" value="3" min="1" max="10">
+      </div>
+      <div class="field">
+        <label for="fromName">Sender name</label>
+        <input id="fromName" value="Mailer">
+      </div>
+      <div class="field">
+        <label for="retries">Retries</label>
+        <input id="retries" type="number" value="2" min="0" max="5">
+      </div>
+    </div>
+    <label class="check"><input id="randomize" type="checkbox" checked> Randomize sender name per mail</label>
+    <div style="display:flex;gap:10px">
+      <button id="go">Start</button>
+      <button id="stop" class="ghost" disabled>Stop</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="bar"><i id="fill"></i></div>
+    <div class="stats">
+      <span>Queued <b id="s-total">0</b></span>
+      <span>Sent <b id="s-sent">0</b></span>
+      <span>Failed <b class="bad" id="s-fail">0</b></span>
+    </div>
+    <div id="log" style="margin-top:12px"></div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const NAMES = ["Mailer","Notifier","System","Inbox","Update","Alert","Digest","Bot"];
+const rnd = () => Math.random().toString(36).slice(2, 8).toUpperCase();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const st = { running: false, idx: 0, total: 0, sent: 0, fail: 0, conc: 1, delay: 0, retries: 0 };
+
+function log(msg, cls = "") {
+  const el = document.createElement("div");
+  el.className = cls ? "l-" + cls : "";
+  el.textContent = msg;
+  $("log").appendChild(el);
+  $("log").scrollTop = $("log").scrollHeight;
+}
+
+function paint() {
+  $("s-total").textContent = st.total;
+  $("s-sent").textContent = st.sent;
+  $("s-fail").textContent = st.fail;
+  const pct = st.total ? ((st.sent + st.fail) / st.total) * 100 : 0;
+  $("fill").style.width = pct + "%";
+}
+
+const fill = (t, i) =>
+  t.replaceAll("{{i}}", i + 1)
+   .replaceAll("{{time}}", new Date().toLocaleTimeString())
+   .replaceAll("{{rand}}", rnd());
+
+async function sendOne(i, cfg) {
+  const payload = {
+    to: cfg.to,
+    subject: fill(cfg.subject, i),
+    body: fill(cfg.body, i),
+    fromName: cfg.randomize ? NAMES[Math.floor(Math.random() * NAMES.length)] : cfg.fromName
+  };
+
+  for (let attempt = 0; attempt <= st.retries; attempt++) {
+    if (!st.running) return;
+    try {
+      const res = await fetch("/api/send", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (data.ok) {
+        st.sent++; paint();
+        log(`#${i + 1} ok via ${data.provider}`, "good");
+        return;
+      }
+      if (attempt === st.retries) {
+        st.fail++; paint();
+        log(`#${i + 1} failed — ${data.error || (data.errors || []).join(" | ") || res.status}`, "bad");
+        return;
+      }
+      await sleep(600 * (attempt + 1));
+    } catch (e) {
+      if (attempt === st.retries) {
+        st.fail++; paint();
+        log(`#${i + 1} network — ${e.message}`, "bad");
+        return;
+      }
+      await sleep(600 * (attempt + 1));
+    }
+  }
+}
+
+async function worker(cfg) {
+  while (st.running && st.idx < st.total) {
+    const i = st.idx++;
+    await sendOne(i, cfg);
+    if (st.running && st.delay) await sleep(st.delay);
+  }
+}
+
+async function start() {
+  const to = $("to").value.trim();
+  if (!to) return log("Recipient required", "bad");
+
+  const cfg = {
+    to,
+    subject: $("subject").value,
+    body: $("body").value,
+    fromName: $("fromName").value.trim() || "Mailer",
+    randomize: $("randomize").checked
+  };
+
+  st.total = Math.min(Math.max(+$("count").value || 1, 1), 1000);
+  st.delay = Math.max(+$("delay").value || 0, 0);
+  st.conc = Math.min(Math.max(+$("conc").value || 1, 1), 10);
+  st.retries = Math.min(Math.max(+$("retries").value || 0, 0), 5);
+  st.idx = st.sent = st.fail = 0;
+  st.running = true;
+
+  $("go").disabled = true;
+  $("stop").disabled = false;
+  $("log").textContent = "";
+  paint();
+  log(`Firing ${st.total} at ${to}`, "dim");
+
+  await Promise.all(Array.from({ length: st.conc }, () => worker(cfg)));
+
+  st.running = false;
+  $("go").disabled = false;
+  $("stop").disabled = true;
+  log(`Done — ${st.sent} sent, ${st.fail} failed`, st.fail ? "bad" : "dim");
+}
+
+$("go").addEventListener("click", start);
+$("stop").addEventListener("click", () => {
+  st.running = false;
+  $("stop").disabled = true;
+  log("Stopping after in-flight requests…", "dim");
+});
+</script>
+</body>
+</html>
