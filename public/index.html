@@ -20,11 +20,11 @@
   .sub{color:var(--dim);margin:0 0 18px;font-size:13px}
   .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:14px}
   label{display:block;font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:var(--dim);margin:0 0 6px}
-  input,textarea{
+  input,textarea,select{
     width:100%;background:#0d0f14;border:1px solid var(--line);border-radius:8px;
     color:var(--txt);padding:10px 12px;font:inherit;outline:none;
   }
-  input:focus,textarea:focus{border-color:var(--acc)}
+  input:focus,textarea:focus,select:focus{border-color:var(--acc)}
   textarea{resize:vertical;min-height:92px;font-family:ui-monospace,monospace;font-size:13px}
   .row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
   .row-3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px}
@@ -44,30 +44,18 @@
   .stats b{color:var(--txt)}
   .stats .bad{color:var(--bad)}
   #log{
-    height:190px;overflow:auto;background:#0a0b0f;border:1px solid var(--line);
+    height:200px;overflow:auto;background:#0a0b0f;border:1px solid var(--line);
     border-radius:8px;padding:10px;font:12px/1.6 ui-monospace,monospace;
     white-space:pre-wrap;word-break:break-word;
   }
   .l-good{color:var(--good)} .l-bad{color:var(--bad)}
   .l-dim{color:var(--dim)} .l-warn{color:var(--warn)}
-  .pill{display:inline-block;font-size:11px;padding:3px 8px;border-radius:99px;
-        border:1px solid var(--line);color:var(--dim);margin:0 6px 6px 0}
-  .pill.on{color:var(--good);border-color:#1e4d3a}
-  .note{
-    background:#1a1508;border:1px solid #4a3a10;color:var(--warn);
-    border-radius:10px;padding:12px 14px;font-size:12.5px;margin-bottom:14px;
-  }
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>Mail Blaster</h1>
-  <p class="sub">Works with zero setup. Subject and body accept <code>{{i}}</code>, <code>{{time}}</code>, <code>{{rand}}</code>.</p>
-
-  <div class="note" id="note">
-    <b>First run:</b> send 1 test mail, then open the recipient inbox and click the
-    activation link FormSubmit sends. Everything after that delivers normally.
-  </div>
+  <p class="sub">Sends from a throwaway trash-mail.com address. Subject and body accept <code>{{i}}</code>, <code>{{time}}</code>, <code>{{rand}}</code>.</p>
 
   <div class="card">
     <div class="field">
@@ -90,14 +78,14 @@ ref {{rand}}</textarea>
       </div>
       <div class="field">
         <label for="delay">Delay (ms)</label>
-        <input id="delay" type="number" value="1500" min="0" max="20000">
-        <div class="hint">Lower = faster, more throttling</div>
+        <input id="delay" type="number" value="2000" min="0" max="20000">
+        <div class="hint">trash-mail throttles hard below ~1.5s</div>
       </div>
     </div>
     <div class="row-3">
       <div class="field">
         <label for="conc">Concurrency</label>
-        <input id="conc" type="number" value="2" min="1" max="10">
+        <input id="conc" type="number" value="1" min="1" max="10">
       </div>
       <div class="field">
         <label for="fromName">Sender name</label>
@@ -108,13 +96,21 @@ ref {{rand}}</textarea>
         <input id="retries" type="number" value="2" min="0" max="5">
       </div>
     </div>
+    <div class="field">
+      <label for="provider">Transport</label>
+      <select id="provider">
+        <option value="">Auto (fallback chain)</option>
+        <option value="trashmail" selected>trash-mail.com only</option>
+        <option value="formsubmit">FormSubmit only</option>
+        <option value="mailthis">MailThis.to only</option>
+      </select>
+    </div>
     <label class="check"><input id="randomize" type="checkbox" checked> Randomize sender name per mail</label>
     <div style="display:flex;gap:10px;flex-wrap:wrap">
       <button id="go">Start</button>
       <button id="test" class="ghost">Send 1 test</button>
       <button id="stop" class="ghost" disabled>Stop</button>
     </div>
-    <div id="providers" style="margin-top:14px"></div>
   </div>
 
   <div class="card">
@@ -157,22 +153,21 @@ const fill = (t, i) =>
    .replaceAll("{{time}}", new Date().toLocaleTimeString())
    .replaceAll("{{rand}}", rnd());
 
-async function loadProviders() {
+// never let the UI hang: hard abort after 20s (function dies at 10s)
+async function post(payload) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 20000);
   try {
-    const r = await fetch("/api/send");
-    const d = await r.json();
-    const box = $("providers");
-    box.textContent = "";
-    const add = (n, on) => {
-      const s = document.createElement("span");
-      s.className = "pill" + (on ? " on" : "");
-      s.textContent = n;
-      box.appendChild(s);
-    };
-    (d.keyless || []).forEach((n) => add(n + " · ready", true));
-    (d.keyed || []).forEach((n) => add(n + " · keyed", true));
-    (d.unconfigured || []).forEach((n) => add(n, false));
-  } catch {}
+    const res = await fetch("/api/send", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: ctl.signal
+    });
+    return await res.json().catch(() => ({}));
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function sendOne(i, cfg) {
@@ -182,61 +177,55 @@ async function sendOne(i, cfg) {
     body: fill(cfg.body, i),
     fromName: cfg.randomize
       ? NAMES[Math.floor(Math.random() * NAMES.length)]
-      : cfg.fromName
+      : cfg.fromName,
+    provider: cfg.provider
   };
 
   for (let attempt = 0; attempt <= st.retries; attempt++) {
     if (!st.running) return;
     try {
-      const res = await fetch("/api/send", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(payload)
-      });
-      const data = await res.json().catch(() => ({}));
-
+      const data = await post(payload);
       if (data.ok) {
-        if (data.pending) {
-          log(`#${i + 1} activation required — click the link in the inbox`, "warn");
-        } else {
-          st.sent++;
-          paint();
-          log(`#${i + 1} delivered via ${data.provider}`, "good");
-        }
+        st.sent++;
+        paint();
+        log(`#${i + 1} delivered via ${data.provider}`, "good");
         return;
       }
+      const why = data.error || (data.errors || []).join(" | ") || "unknown";
       if (attempt === st.retries) {
         st.fail++;
         paint();
-        log(`#${i + 1} failed — ${data.error || (data.errors || []).join(" | ") || res.status}`, "bad");
+        log(`#${i + 1} failed — ${why}`, "bad");
         return;
       }
-      await sleep(700 * (attempt + 1));
+      log(`#${i + 1} retry ${attempt + 1} — ${why}`, "warn");
+      await sleep(900 * (attempt + 1));
     } catch (e) {
+      const why = e.name === "AbortError" ? "timed out" : e.message;
       if (attempt === st.retries) {
         st.fail++;
         paint();
-        log(`#${i + 1} network — ${e.message}`, "bad");
+        log(`#${i + 1} failed — ${why}`, "bad");
         return;
       }
-      await sleep(700 * (attempt + 1));
+      log(`#${i + 1} retry ${attempt + 1} — ${why}`, "warn");
+      await sleep(900 * (attempt + 1));
     }
   }
 }
 
-function readCfg() {
-  return {
-    to: $("to").value.trim(),
+async function run(count) {
+  const to = $("to").value.trim();
+  if (!to) return log("Recipient required", "bad");
+
+  const cfg = {
+    to,
     subject: $("subject").value,
     body: $("body").value,
     fromName: $("fromName").value.trim() || "Mailer",
-    randomize: $("randomize").checked
+    randomize: $("randomize").checked,
+    provider: $("provider").value
   };
-}
-
-async function run(count) {
-  const cfg = readCfg();
-  if (!cfg.to) return log("Recipient required", "bad");
 
   st.total = count;
   st.delay = Math.max(+$("delay").value || 0, 0);
@@ -249,7 +238,7 @@ async function run(count) {
   $("stop").disabled = false;
   $("log").textContent = "";
   paint();
-  log(`Firing ${count} at ${cfg.to}`, "dim");
+  log(`Firing ${count} at ${to} via ${cfg.provider || "auto"}`, "dim");
 
   const worker = async () => {
     while (st.running && st.idx < st.total) {
@@ -275,8 +264,6 @@ $("stop").addEventListener("click", () => {
   $("stop").disabled = true;
   log("Stopping after in-flight requests…", "dim");
 });
-
-loadProviders();
 </script>
 </body>
 </html>
